@@ -61,6 +61,8 @@ internal fun ManualServerScreen(
 ) {
     val serverUrl by viewModel.serverUrlFlow.collectAsStateWithLifecycle()
     val isServerUrlValid by viewModel.isServerUrlValidFlow.collectAsStateWithLifecycle()
+    val estUrl by viewModel.estUrlFlow.collectAsStateWithLifecycle()
+    val estState by viewModel.estStateFlow.collectAsStateWithLifecycle()
 
     ManualServerScreen(
         onConnectClick = {
@@ -72,6 +74,12 @@ internal fun ManualServerScreen(
         serverUrl = serverUrl,
         onServerUrlChange = viewModel::onServerUrlChange,
         isServerUrlValid = isServerUrlValid,
+        estUrl = estUrl,
+        estState = estState,
+        onEstUrlChange = viewModel::onEstUrlChange,
+        onEnrollClick = viewModel::startHardwareMtlsEnrollment,
+        onCheckStatusClick = viewModel::checkEnrollmentStatus,
+        onDeleteCertClick = viewModel::deleteCertificate,
         modifier = modifier,
     )
 }
@@ -84,6 +92,12 @@ internal fun ManualServerScreen(
     onHelpClick: suspend () -> Unit,
     onServerUrlChange: (String) -> Unit,
     serverUrl: String,
+    estUrl: String = "",
+    estState: EstUiState = EstUiState.Idle,
+    onEstUrlChange: (String) -> Unit = {},
+    onEnrollClick: () -> Unit = {},
+    onCheckStatusClick: () -> Unit = {},
+    onDeleteCertClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Scaffold(
@@ -96,6 +110,12 @@ internal fun ManualServerScreen(
             serverUrl = serverUrl,
             onServerUrlChange = onServerUrlChange,
             isServerUrlValid = isServerUrlValid,
+            estUrl = estUrl,
+            estState = estState,
+            onEstUrlChange = onEstUrlChange,
+            onEnrollClick = onEnrollClick,
+            onCheckStatusClick = onCheckStatusClick,
+            onDeleteCertClick = onDeleteCertClick,
             modifier = Modifier
                 .padding(contentPadding),
         )
@@ -108,6 +128,12 @@ private fun ManualServerContent(
     onConnectClick: () -> Unit,
     onServerUrlChange: (String) -> Unit,
     serverUrl: String,
+    estUrl: String,
+    estState: EstUiState,
+    onEstUrlChange: (String) -> Unit,
+    onEnrollClick: () -> Unit,
+    onCheckStatusClick: () -> Unit,
+    onDeleteCertClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -135,6 +161,15 @@ private fun ManualServerContent(
             onServerUrlChange = onServerUrlChange,
             isServerUrlValid = isServerUrlValid,
             onConnectClick = onConnectClick,
+        )
+
+        HardwareMtlsEnrollmentSection(
+            estUrl = estUrl,
+            estState = estState,
+            onEstUrlChange = onEstUrlChange,
+            onEnrollClick = onEnrollClick,
+            onCheckStatusClick = onCheckStatusClick,
+            onDeleteCertClick = onDeleteCertClick,
         )
 
         Spacer(modifier = Modifier.weight(1f))
@@ -223,6 +258,130 @@ private fun ServerUrlTextField(
         }
         delay(delayBeforeError)
         isError = true
+    }
+}
+
+@Composable
+private fun HardwareMtlsEnrollmentSection(
+    estUrl: String,
+    estState: EstUiState,
+    onEstUrlChange: (String) -> Unit,
+    onEnrollClick: () -> Unit,
+    onCheckStatusClick: () -> Unit,
+    onDeleteCertClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(HADimens.SPACE2),
+    ) {
+        Text(
+            text = "Hardware mTLS Certificate (EST)",
+            style = HATextStyle.BodyMedium,
+        )
+        when (estState) {
+            EstUiState.Idle -> {
+                HATextField(
+                    value = estUrl,
+                    onValueChange = onEstUrlChange,
+                    placeholder = {
+                        Text(
+                            text = "https://enroll.example.com",
+                            style = HATextStyle.UserInput,
+                            color = LocalHAColorScheme.current.colorOnNeutralNormal,
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                    maxLines = 1,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                HAAccentButton(
+                    text = "Enroll Hardware Client Cert",
+                    onClick = onEnrollClick,
+                    enabled = estUrl.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            EstUiState.Generating -> {
+                Text(
+                    text = "Generating hardware ECDSA P-256 key & CSR...",
+                    style = HATextStyle.BodyMedium,
+                )
+            }
+            is EstUiState.PendingApproval -> {
+                Text(
+                    text = if (estState.isChecking) {
+                        "Checking enrollment status...\nCSR SHA-256:\n${estState.csrFingerprint}"
+                    } else {
+                        "Pending admin approval.\nCSR SHA-256:\n${estState.csrFingerprint}"
+                    },
+                    style = HATextStyle.BodyMedium,
+                )
+                if (estState.lastError != null) {
+                    Text(
+                        text = "Last check failed: ${estState.lastError}",
+                        style = HATextStyle.BodyMedium.copy(
+                            color = LocalHAColorScheme.current.colorBorderDangerNormal,
+                        ),
+                    )
+                }
+                HAAccentButton(
+                    text = "Check Status",
+                    onClick = onCheckStatusClick,
+                    enabled = !estState.isChecking,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                HAAccentButton(
+                    text = "Cancel & Delete Pending Key",
+                    onClick = onDeleteCertClick,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            is EstUiState.Enrolled -> {
+                Text(
+                    text = "Enrolled: ${estState.subject}\nExpires: ${estState.expiresAt}",
+                    style = HATextStyle.BodyMedium,
+                )
+                HAAccentButton(
+                    text = "Delete Certificate",
+                    onClick = onDeleteCertClick,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            is EstUiState.Error -> {
+                HATextField(
+                    value = estUrl,
+                    onValueChange = onEstUrlChange,
+                    placeholder = {
+                        Text(
+                            text = "https://enroll.example.com",
+                            style = HATextStyle.UserInput,
+                            color = LocalHAColorScheme.current.colorOnNeutralNormal,
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                    maxLines = 1,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "Enrollment error: ${estState.message}",
+                    style = HATextStyle.BodyMedium.copy(color = LocalHAColorScheme.current.colorBorderDangerNormal),
+                )
+                HAAccentButton(
+                    text = "Enroll Hardware Client Cert",
+                    onClick = onEnrollClick,
+                    enabled = estUrl.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
     }
 }
 

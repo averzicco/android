@@ -14,6 +14,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.homeassistant.companion.android.common.R as commonR
 import io.homeassistant.companion.android.common.data.connectivity.ConnectivityCheckRepository
 import io.homeassistant.companion.android.common.data.connectivity.ConnectivityCheckState
+import io.homeassistant.companion.android.common.data.keychain.ClientCertificateManager
 import io.homeassistant.companion.android.common.data.keychain.KeyChainRepository
 import io.homeassistant.companion.android.common.data.prefs.NightModeTheme
 import io.homeassistant.companion.android.common.data.prefs.PrefsRepository
@@ -144,6 +145,7 @@ internal class FrontendViewModel @VisibleForTesting constructor(
     private val matterThreadHandler: FrontendMatterThreadHandler,
     private val webRtcHandler: FrontendWebRtcHandler,
     private val keyChainRepository: KeyChainRepository,
+    private val clientCertificateManager: ClientCertificateManager,
     nightModeManager: NightModeManager,
 ) : ViewModel(),
     FrontendConnectionErrorStateProvider {
@@ -171,6 +173,7 @@ internal class FrontendViewModel @VisibleForTesting constructor(
         matterThreadHandler: FrontendMatterThreadHandler,
         webRtcHandler: FrontendWebRtcHandler,
         keyChainRepository: KeyChainRepository,
+        clientCertificateManager: ClientCertificateManager,
         nightModeManager: NightModeManager,
     ) : this(
         initialServerId = savedStateHandle.toRoute<FrontendRoute>().serverId,
@@ -195,6 +198,7 @@ internal class FrontendViewModel @VisibleForTesting constructor(
         matterThreadHandler = matterThreadHandler,
         webRtcHandler = webRtcHandler,
         keyChainRepository = keyChainRepository,
+        clientCertificateManager = clientCertificateManager,
         nightModeManager = nightModeManager,
     )
 
@@ -352,7 +356,7 @@ internal class FrontendViewModel @VisibleForTesting constructor(
      */
     suspend fun prepareUrlLoad(url: String) {
         val manifestUrl = url.toHttpUrlOrNull()?.resolve("/manifest.json") ?: return
-        if (keyChainRepository.getClientCertProvider().certificate == null) return
+        if (clientCertificateManager.getClientCertProvider().certificate == null) return
 
         val action = WebViewAction.PingUrl(manifestUrl.toString())
         // An emission without subscribers is dropped: on a cold start this can run before the

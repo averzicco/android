@@ -190,4 +190,18 @@ private class FakeKeyStoreRepository(private val toLoad: ClientCertificate? = nu
     }
 
     override suspend fun store(privateKey: PrivateKey, chain: Array<X509Certificate>): ClientCertificate = ClientCertificate(privateKey, chain).also { certificate = it }
+
+    override suspend fun generateHardwareKeyPair(): java.security.KeyPair = throw UnsupportedOperationException()
+
+    override suspend fun storeCertificateChain(chain: Array<X509Certificate>): ClientCertificate? = throw UnsupportedOperationException()
+
+    override suspend fun savePendingEnrollment(pending: io.homeassistant.companion.android.common.data.keychain.PendingEstEnrollment) = Unit
+
+    override suspend fun getPendingEnrollment(): io.homeassistant.companion.android.common.data.keychain.PendingEstEnrollment? = null
+
+    override suspend fun clearPendingEnrollment() = Unit
+
+    override suspend fun clear() {
+        certificate = null
+    }
 }

@@ -2,6 +2,7 @@ package io.homeassistant.companion.android.settings.server
 
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +11,9 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.webkit.WebView
+import android.widget.EditText
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.content.ContextCompat
@@ -30,6 +34,11 @@ import dagger.hilt.android.AndroidEntryPoint
 import io.homeassistant.companion.android.R
 import io.homeassistant.companion.android.authenticator.Authenticator.Companion.AuthenticationResult
 import io.homeassistant.companion.android.common.R as commonR
+import io.homeassistant.companion.android.common.data.keychain.EstEnrollResult
+import io.homeassistant.companion.android.common.data.keychain.EstEnrollmentClient
+import io.homeassistant.companion.android.common.data.keychain.KeyStoreRepository
+import io.homeassistant.companion.android.common.data.keychain.PendingEstEnrollment
+import io.homeassistant.companion.android.common.data.keychain.Pkcs10CsrGenerator
 import io.homeassistant.companion.android.frontend.navigation.FrontendTarget
 import io.homeassistant.companion.android.launch.LaunchActivity
 import io.homeassistant.companion.android.launch.intentLaunchWithNavigateTo
@@ -41,9 +50,14 @@ import io.homeassistant.companion.android.settings.websocket.WebsocketSettingFra
 import io.homeassistant.companion.android.util.QuestUtil
 import io.homeassistant.companion.android.util.applyBottomSafeDrawingInsets
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.text.DateFormat
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import timber.log.Timber
 
 private const val BASE_INVITE_URL = "https://my.home-assistant.io/invite/#url="
@@ -61,6 +75,9 @@ class ServerSettingsFragment :
 
     @Inject
     lateinit var presenter: ServerSettingsPresenter
+
+    @Inject
+    lateinit var keyStoreRepository: KeyStoreRepository
 
     private var serverId = -1
 
@@ -109,6 +126,8 @@ class ServerSettingsFragment :
                 }
             }
         }
+
+        refreshHardwareMtlsPreference()
 
         findPreference<SwitchPreference>("app_lock")?.setOnPreferenceChangeListener { _, newValue ->
             val isValid: Boolean
@@ -385,6 +404,7 @@ class ServerSettingsFragment :
         presenter.updateServerName()
         presenter.updateUrlStatus()
         updateSecurityLevelSummary()
+        refreshHardwareMtlsPreference()
     }
 
     private fun updateSecurityLevelSummary() {
@@ -406,4 +426,135 @@ class ServerSettingsFragment :
     }
 
     fun getServerId(): Int = serverId
+
+    private fun refreshHardwareMtlsPreference() {
+        lifecycleScope.launch {
+            val certPref = findPreference<Preference>("hardware_mtls_certificate") ?: return@launch
+            val cert = keyStoreRepository.getClientCertProvider().certificate
+            if (cert != null && cert.chain.isNotEmpty()) {
+                val leaf = cert.chain.first()
+                val expiry = DateFormat.getDateInstance().format(leaf.notAfter)
+                certPref.summary = "${leaf.subjectX500Principal.name}\nExpires: $expiry (tap to delete)"
+                certPref.setOnPreferenceClickListener {
+                    AlertDialog.Builder(requireActivity())
+                        .setTitle("Delete Hardware Client Certificate?")
+                        .setMessage("Delete the hardware-backed key and certificate (${leaf.subjectX500Principal.name})?")
+                        .setPositiveButton("Delete") { _, _ ->
+                            lifecycleScope.launch {
+                                keyStoreRepository.clear()
+                                WebView.clearClientCertPreferences(null)
+                                refreshHardwareMtlsPreference()
+                            }
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                    true
+                }
+                return@launch
+            }
+
+            val pending = keyStoreRepository.getPendingEnrollment()
+            if (pending != null) {
+                certPref.summary = "Pending approval\nCSR SHA-256: ${pending.csrFingerprint}\n(tap to check status)"
+                certPref.setOnPreferenceClickListener {
+                    AlertDialog.Builder(requireActivity())
+                        .setTitle("Pending mTLS Enrollment")
+                        .setMessage("CSR SHA-256:\n${pending.csrFingerprint}\n\nURL: ${pending.estUrl}")
+                        .setPositiveButton("Check Status") { _, _ ->
+                            checkPendingEstEnrollment(pending)
+                        }
+                        .setNeutralButton("Cancel & Delete") { _, _ ->
+                            lifecycleScope.launch {
+                                keyStoreRepository.clear()
+                                WebView.clearClientCertPreferences(null)
+                                refreshHardwareMtlsPreference()
+                            }
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                    true
+                }
+                return@launch
+            }
+
+            certPref.summary = "Not enrolled (tap to enroll via EST)"
+            certPref.setOnPreferenceClickListener {
+                showHardwareMtlsEnrollDialog()
+                true
+            }
+        }
+    }
+
+    private fun showHardwareMtlsEnrollDialog() {
+        val input = EditText(requireContext()).apply {
+            hint = "https://enroll.example.com"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        AlertDialog.Builder(requireActivity())
+            .setTitle("Enroll Hardware mTLS Certificate")
+            .setMessage("Enter your EST enrollment URL:")
+            .setView(input)
+            .setPositiveButton("Enroll") { _, _ ->
+                val url = input.text.toString().trim()
+                if (url.isBlank()) return@setPositiveButton
+                lifecycleScope.launch {
+                    val resultMsg = withContext(Dispatchers.IO) {
+                        try {
+                            val keyPair = keyStoreRepository.generateHardwareKeyPair()
+                            val cn = Build.MODEL?.takeIf { it.isNotBlank() } ?: "home-assistant-android"
+                            val csr = Pkcs10CsrGenerator.generate(keyPair, cn)
+                            val fp = MessageDigest.getInstance("SHA-256")
+                                .digest(csr.der)
+                                .joinToString(":") { "%02X".format(it) }
+                            val pending = PendingEstEnrollment(url, csr.der, fp)
+                            keyStoreRepository.savePendingEnrollment(pending)
+                            submitEstOnce(pending)
+                        } catch (e: Exception) {
+                            "Enrollment error: ${e.message}"
+                        }
+                    }
+                    if (isAdded) {
+                        Toast.makeText(requireContext(), resultMsg, Toast.LENGTH_LONG).show()
+                        refreshHardwareMtlsPreference()
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun checkPendingEstEnrollment(pending: PendingEstEnrollment) {
+        lifecycleScope.launch {
+            val resultMsg = withContext(Dispatchers.IO) {
+                try {
+                    submitEstOnce(pending)
+                } catch (e: Exception) {
+                    "Check failed: ${e.message}"
+                }
+            }
+            if (isAdded) {
+                Toast.makeText(requireContext(), resultMsg, Toast.LENGTH_LONG).show()
+                refreshHardwareMtlsPreference()
+            }
+        }
+    }
+
+    private suspend fun submitEstOnce(pending: PendingEstEnrollment): String {
+        val client = EstEnrollmentClient(OkHttpClient())
+        return when (val result = client.simpleEnroll(pending.estUrl, pending.csrDer)) {
+            is EstEnrollResult.Enrolled -> {
+                val stored = keyStoreRepository.storeCertificateChain(result.chain)
+                if (stored != null) {
+                    withContext(Dispatchers.Main) {
+                        WebView.clearClientCertPreferences(null)
+                    }
+                    "Enrolled: ${result.chain.first().subjectX500Principal.name}"
+                } else {
+                    "Failed to store signed certificate"
+                }
+            }
+            is EstEnrollResult.PendingApproval -> "Pending admin approval — approve in /admin then tap Check Status"
+            is EstEnrollResult.Error -> "HTTP ${result.httpCode}: ${result.message}"
+        }
+    }
 }

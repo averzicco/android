@@ -17,6 +17,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.homeassistant.companion.android.common.R as commonR
 import io.homeassistant.companion.android.common.data.keychain.ClientCertProvider
+import io.homeassistant.companion.android.common.data.keychain.ClientCertificateManager
 import io.homeassistant.companion.android.common.data.keychain.KeyChainRepository
 import io.homeassistant.companion.android.frontend.error.FrontendConnectionError
 import java.lang.ref.WeakReference
@@ -48,7 +49,10 @@ private val HISTORY_CHANGED_SCRIPT = """
  * The created clients handle Home Assistant-specific concerns such as TLS client authentication,
  * error mapping to [FrontendConnectionError], and JavaScript injection into the WebView.
  */
-class HAWebViewClientFactory @Inject constructor(private val keyChainRepository: KeyChainRepository) {
+class HAWebViewClientFactory @Inject constructor(
+    private val keyChainRepository: KeyChainRepository,
+    private val clientCertificateManager: ClientCertificateManager,
+) {
     /**
      * Creates a new [HAWebViewClient] with the specified configuration.
      *
@@ -92,7 +96,7 @@ class HAWebViewClientFactory @Inject constructor(private val keyChainRepository:
     ): HAWebViewClient {
         return HAWebViewClient(
             keyChainRepository = keyChainRepository,
-            clientCertProvider = keyChainRepository.getClientCertProvider(),
+            clientCertProvider = clientCertificateManager.getClientCertProvider(),
             currentUrlFlow = currentUrlFlow,
             onFrontendError = onFrontendError,
             onCrash = onCrash,

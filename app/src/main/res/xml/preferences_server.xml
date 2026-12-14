@@ -66,6 +66,10 @@
             android:title="@string/session_timeout_title"
             app:isPreferenceVisible="false"
             app:useSimpleSummaryProvider="true"/>
+        <Preference
+            android:key="hardware_mtls_certificate"
+            android:icon="@drawable/ic_lock"
+            android:title="Hardware mTLS Client Certificate"/>
     </PreferenceCategory>
     <PreferenceCategory
         android:title="@string/other_settings">
